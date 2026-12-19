@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>경주 안심귀갓길 지도</title>
+<style>
+  :root{--ink:#1c2430;--mute:#5f6b7a;--line:#d9dee5;--bg:#f6f7f9;--ok:#2f7d5b;--bad:#c2410c;--unk:#7b8794;--route:#2b5fd9}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{font-family:"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:var(--ink);background:var(--bg);display:flex;flex-direction:column}
+  header{padding:14px 18px;background:#fff;border-bottom:1px solid var(--line)}
+  header h1{font-size:18px;margin:0 0 2px}
+  header p{margin:0;font-size:13px;color:var(--mute)}
+  .layout{flex:1;display:flex;min-height:0}
+  aside{width:320px;background:#fff;border-right:1px solid var(--line);padding:16px;overflow:auto}
+  #map{flex:1;min-height:320px}
+  .tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .tabs button{font:inherit;font-size:14px;padding:7px 12px;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer}
+  .tabs button[aria-pressed="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .tabs button:focus-visible,.dot:focus-visible{outline:3px solid var(--route);outline-offset:2px}
+  #status{font-size:13px;color:var(--mute);margin-bottom:14px;line-height:1.5}
+  .notice{font-size:12px;color:var(--bad);background:#fff4ee;border:1px solid #f3c9b5;border-radius:6px;padding:8px 10px;margin-bottom:16px;line-height:1.5}
+  .legend{display:grid;gap:6px;font-size:13px;color:var(--mute);margin-bottom:16px}
+  .legend span{display:flex;align-items:center;gap:8px}
+  .sw{width:12px;height:12px;border-radius:50%;display:inline-block}
+  .line{width:18px;height:4px;background:var(--route);border-radius:2px;display:inline-block}
+  #detail h2{font-size:16px;margin:0 0 10px}
+  #detail dl{margin:0;display:grid;grid-template-columns:96px 1fr;gap:8px 10px;font-size:14px}
+  #detail dt{color:var(--mute)}
+  #detail dd{margin:0}
+  #empty{font-size:14px;color:var(--mute)}
+  #coord{font-size:12px;color:var(--mute);margin-top:16px;word-break:break-all}
+  .dot{width:26px;height:26px;border-radius:50%;border:2px solid #fff;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:pointer;padding:0;font-family:inherit}
+  #err{display:none;padding:16px;font-size:14px;color:var(--bad)}
+  @media (max-width:760px){
+    .layout{flex-direction:column-reverse}
+    aside{width:100%;border-right:0;border-top:1px solid var(--line);max-height:42%}
+    #map{min-height:0}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>경주 안심귀갓길 지도</h1>
+  <p>손으로 표시한 안심골목길과 CCTV 위치를 보여줍니다. 현장 확인 결과는 확인하는 대로 채웁니다.</p>
+</header>
+<div class="layout">
+  <aside>
+    <div class="tabs" id="tabs" role="group" aria-label="조사 지역"></div>
+    <div id="status"></div>
+    <div class="notice">위치는 가게·건물 이름을 검색해서 찍은 것이라 몇 m에서 수십 m 어긋날 수 있습니다. 경로 선은 길 위의 장소들을 차례로 이은 선입니다.</div>
+    <div class="legend">
+      <span><i class="line"></i>안심골목길 경로</span>
+      <span><i class="sw" style="background:var(--ok)"></i>정상 확인</span>
+      <span><i class="sw" style="background:var(--bad)"></i>미설치 또는 작동 안 함</span>
+      <span><i class="sw" style="background:var(--unk)"></i>아직 현장 확인 전</span>
+      <span>C CCTV · 표 안내표지 · 조 조명 · 벨 비상벨</span>
+    </div>
+    <div id="detail"><p id="empty">지도에서 시설을 누르면 정보가 여기에 나옵니다.</p></div>
+    <div id="coord">지도의 빈 곳을 누르면 그 자리의 좌표가 여기에 나옵니다.</div>
+  </aside>
+  <div id="map"></div>
+  <div id="err"></div>
+</div>
+
+<script>
+/* 1. 카카오 JavaScript 키 */
+const KAKAO_KEY = '35f61c93bf1b87f01a4627b08aac6c1e';
+
+/* 2. 시설 종류 표시 */
+const TYPE_LABEL = { sign:'안내표지', light:'조명', bell:'비상벨', cctv:'CCTV' };
+const TYPE_MARK  = { sign:'표', light:'조', bell:'벨', cctv:'C' };
+
+/* 3. 지역 자료
+   groups: 한 지역 안에서 같은 기준 장소 근처에 있는 자료 묶음
+     anchor: 이 묶음에서 먼저 찾을 기준 장소 (주변 검색의 중심)
+     geo: 자료가 아직 없는 지역의 중심을 찾을 주소
+     routes: 안심골목길. stops는 길 위의 장소 이름을 순서대로 적은 것
+     items: 시설. q는 사진에서 시설이 표시된 곳 옆의 장소 이름 */
+function cctv(name, q){
+  return { type:'cctv', name:name, q:q, installed:null, state:'미확인',
+           working:'확인 안 됨', reason:'아직 현장 확인 전', checked:'확인 전',
+           source:'손으로 표시한 지도 사진' };
+}
+
+const AREAS = {
+  '황성동': { groups:[ { geo:'경주시 황성동', routes:[], items:[] } ] },
+  '현곡':   { groups:[ { geo:'경주시 현곡면', routes:[], items:[] } ] },
+  '건천':   { groups:[ { geo:'경주시 건천읍', routes:[], items:[] } ] },
+  '성건동': { groups:[
+    {
+      anchor:'경주 성건성당',
+      routes:[
+        { name:'경주여고 남쪽 길', stops:['대한연어','세븐마트','성건드림마트'] },
+        { name:'버스정류장 앞 길', stops:['맘스터치','배스킨라빈스','올리브영'] }
+      ],
+      items:[
+        cctv('불날개 옆',             '불날개'),
+        cctv('옛날토종마늘치킨 근처',  '옛날토종마늘치킨'),
+        cctv('천호미니슈퍼 근처',      '천호미니슈퍼'),
+        cctv('도원마트 근처',          '도원마트'),
+        cctv('양지슈퍼 근처',          '양지슈퍼'),
+        cctv('감동까스 옆 GS25',       '감동까스'),
+        cctv('성건성당 근처',          '성건성당'),
+        cctv('신흥그린시아2차 근처',   '신흥그린시아2차'),
+        cctv('손오공PC 근처',          '손오공PC'),
+        cctv('현대오일뱅크 근처',      '현대오일뱅크'),
+        cctv('성건동 행정복지센터 앞',  '성건동 행정복지센터')
+      ]
+    },
+    {
+      anchor:'경주 노서어린이공원',
+      routes:[
+        { name:'노서동 안심골목길', stops:['경주시립예술극장','노서어린이공원','효산한의원','대원세탁소','경주인력정보','노서한옥'] }
+      ],
+      items:[ cctv('노서한옥 근처', '노서한옥') ]
+    }
+  ] }
+};
+
+/* 4. 상태 색 */
+function statusOf(it){
+  if (it.installed === false || it.working === '미작동') return 'var(--bad)';
+  if (it.state === '미확인') return 'var(--unk)';
+  return 'var(--ok)';
+}
+function installedText(v){ return v === true ? '설치됨' : v === false ? '설치되지 않음' : '확인 안 됨'; }
+
+/* 5. 지도와 검색 */
+let map, ps, geocoder, overlays = [], lines = [], token = 0;
+const cache = {};
+
+function search(q, center){
+  const key = q + '|' + (center ? center.toString() : '');
+  if (key in cache) return Promise.resolve(cache[key]);
+  return new Promise(resolve => {
+    const opt = center ? { location:center, radius:1500, sort:kakao.maps.services.SortBy.DISTANCE } : {};
+    ps.keywordSearch(q, (data, status) => {
+      const ok = status === kakao.maps.services.Status.OK && data.length;
+      cache[key] = ok ? new kakao.maps.LatLng(data[0].y, data[0].x) : null;
+      resolve(cache[key]);
+    }, opt);
+  });
+}
+
+function geoSearch(addr){
+  return new Promise(resolve => {
+    geocoder.addressSearch(addr, (data, status) => {
+      resolve(status === kakao.maps.services.Status.OK && data.length
+        ? new kakao.maps.LatLng(data[0].y, data[0].x) : null);
+    });
+  });
+}
+
+async function locate(g){
+  let c = null;
+  if (g.anchor) c = await search(g.anchor, null);
+  if (!c && g.geo) c = await geoSearch(g.geo);
+  return c;
+}
+
+function showDetail(it, area){
+  const box = document.getElementById('detail');
+  box.innerHTML = '';
+  const h = document.createElement('h2');
+  h.textContent = area + ' · ' + it.name;
+  const dl = document.createElement('dl');
+  [
+    ['종류', TYPE_LABEL[it.type]],
+    ['설치 여부', installedText(it.installed)],
+    ['현장 상태', it.state],
+    ['작동 여부', it.working],
+    ['확인하지 못한 사유', it.reason || '없음'],
+    ['마지막 확인', it.checked],
+    ['자료', it.source]
+  ].forEach(([k, v]) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    dl.append(dt, dd);
+  });
+  box.append(h, dl);
+}
+
+async function showArea(name){
+  const my = ++token;
+  const groups = AREAS[name].groups;
+  const status = document.getElementById('status');
+
+  overlays.forEach(o => o.setMap(null)); overlays = [];
+  lines.forEach(l => l.setMap(null));    lines = [];
+  document.getElementById('detail').innerHTML =
+    '<p id="empty">지도에서 시설을 누르면 정보가 여기에 나옵니다.</p>';
+  document.querySelectorAll('#tabs button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.textContent === name)));
+
+  status.textContent = '장소를 찾는 중입니다…';
+  const centers = await Promise.all(groups.map(locate));
+  if (my !== token) return;
+  if (centers[0]) { map.setCenter(centers[0]); map.setLevel(4); }
+
+  const hasData = groups.some(g => g.routes.length || g.items.length);
+  if (!hasData){
+    status.textContent = name + '은(는) 아직 표시한 자료가 없습니다.';
+    return;
+  }
+
+  const bounds = new kakao.maps.LatLngBounds();
+  const missing = [];
+  let routeCount = 0, itemCount = 0;
+
+  for (let gi = 0; gi < groups.length; gi++){
+    const g = groups[gi], c = centers[gi];
+    const routePts = await Promise.all(g.routes.map(r => Promise.all(r.stops.map(s => search(s, c)))));
+    const itemPts  = await Promise.all(g.items.map(it => search(it.q, c)));
+    if (my !== token) return;
+
+    g.routes.forEach((r, i) => {
+      const pts = [];
+      r.stops.forEach((s, j) => { routePts[i][j] ? pts.push(routePts[i][j]) : missing.push(s); });
+      if (pts.length >= 2){
+        const line = new kakao.maps.Polyline({ path:pts, strokeWeight:6, strokeColor:'#2b5fd9', strokeOpacity:0.85 });
+        line.setMap(map); lines.push(line);
+        pts.forEach(p => bounds.extend(p));
+        routeCount++;
+      }
+    });
+
+    g.items.forEach((it, i) => {
+      const p = itemPts[i];
+      if (!p){ missing.push(it.q); return; }
+      const btn = document.createElement('button');
+      btn.className = 'dot';
+      btn.style.background = statusOf(it);
+      btn.textContent = TYPE_MARK[it.type];
+      btn.setAttribute('aria-label', name + ' ' + it.name);
+      btn.addEventListener('click', () => showDetail(it, name));
+      const o = new kakao.maps.CustomOverlay({ position:p, content:btn, yAnchor:0.5 });
+      o.setMap(map); overlays.push(o);
+      bounds.extend(p);
+      itemCount++;
+    });
+  }
+
+  if (!bounds.isEmpty()){
+    map.setBounds(bounds);
+    if (map.getLevel() < 3) map.setLevel(3);
+  }
+
+  let msg = '경로 ' + routeCount + '개, 시설 ' + itemCount + '개를 표시했습니다.';
+  if (missing.length) msg += ' 찾지 못한 곳: ' + missing.join(', ');
+  status.textContent = msg;
+}
+
+function init(){
+  map = new kakao.maps.Map(document.getElementById('map'), {
+    center: new kakao.maps.LatLng(35.8562, 129.2247), level: 6
+  });
+  ps = new kakao.maps.services.Places();
+  geocoder = new kakao.maps.services.Geocoder();
+
+  kakao.maps.event.addListener(map, 'click', e => {
+    const ll = e.latLng;
+    document.getElementById('coord').textContent =
+      '눌린 곳 좌표: ' + ll.getLat().toFixed(6) + ', ' + ll.getLng().toFixed(6);
+  });
+
+  const tabs = document.getElementById('tabs');
+  Object.keys(AREAS).forEach(name => {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => showArea(name));
+    tabs.append(b);
+  });
+  showArea('성건동');
+}
+
+/* 6. 카카오 지도 불러오기 */
+const s = document.createElement('script');
+s.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + KAKAO_KEY + '&libraries=services&autoload=false';
+s.onload = () => kakao.maps.load(init);
+s.onerror = () => {
+  const e = document.getElementById('err');
+  e.style.display = 'block';
+  e.textContent = '지도를 불러오지 못했습니다. JavaScript 키와 등록한 도메인을 확인해 주세요.';
+};
+document.head.appendChild(s);
+</script>
+</body>
+</html>
